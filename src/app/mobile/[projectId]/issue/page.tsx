@@ -128,6 +128,10 @@ export default async function MobileIssuesListPage({
         createdAt: true,
         createdBy: { select: { name: true } },
         assignedTo: { select: { name: true } },
+        // Contractor the observation is against: the debited contractor
+        // directly on the issue, else the contractor on the parent WIR.
+        debitTo: { select: { name: true } },
+        inspection: { select: { contractor: { select: { name: true } } } },
         wbsNode: { select: { name: true } },
         villa: { select: { number: true, label: true } },
         _count: { select: { photos: true } },
@@ -204,6 +208,11 @@ export default async function MobileIssuesListPage({
                           : ""}
                         {i.wbsNode?.name ? ` · ${i.wbsNode.name}` : ""}
                       </div>
+                      {(i.debitTo?.name || i.inspection?.contractor?.name) && (
+                        <div className="text-[12px] text-ink-2 mt-0.5 font-medium">
+                          Contractor: {i.debitTo?.name ?? i.inspection?.contractor?.name}
+                        </div>
+                      )}
                       <div className="text-[11px] text-ink-3 mt-0.5 flex items-center gap-2 flex-wrap">
                         <span>{fmtDate(i.createdAt)}</span>
                         {i.assignedTo?.name && (

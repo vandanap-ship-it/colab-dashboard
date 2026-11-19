@@ -45,6 +45,10 @@ export default async function MobileIssueDetailPage({
     include: {
       createdBy: { select: { id: true, name: true } },
       assignedTo: { select: { id: true, name: true } },
+      // Contractor the observation is against: debited contractor on the
+      // issue, else the contractor on the parent WIR.
+      debitTo: { select: { id: true, name: true } },
+      inspection: { select: { contractor: { select: { name: true } } } },
       wbsNode: { select: { id: true, name: true } },
       photos: { select: { id: true, url: true } },
     },
@@ -104,6 +108,13 @@ export default async function MobileIssueDetailPage({
               <UserIcon className="w-4 h-4 text-stone-400 shrink-0" />
               <span className="text-stone-500 text-xs uppercase tracking-wider mr-1">Assigned to</span>
               <span className="font-medium">{issue.assignedTo.name}</span>
+            </div>
+          )}
+          {(issue.debitTo?.name || issue.inspection?.contractor?.name) && (
+            <div className="flex items-center gap-2 text-stone-700">
+              <UserIcon className="w-4 h-4 text-stone-400 shrink-0" />
+              <span className="text-stone-500 text-xs uppercase tracking-wider mr-1">Contractor</span>
+              <span className="font-medium">{issue.debitTo?.name ?? issue.inspection?.contractor?.name}</span>
             </div>
           )}
           {issue.wbsNode && (
