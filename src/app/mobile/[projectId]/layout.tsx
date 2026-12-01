@@ -12,7 +12,9 @@ import PendingSyncBadge from "@/components/PendingSyncBadge";
 import PushOptIn from "@/components/PushOptIn";
 import BellAutoRefresh from "@/components/BellAutoRefresh";
 import QuickAddFab from "@/components/mobile/QuickAddFab";
+import CoverageFab from "@/components/mobile/CoverageFab";
 import { quickActionsFor } from "@/lib/quickActions";
+import { resolveCoverageScope, computeMonthCoverage } from "@/lib/coverage";
 
 export default async function MobileProjectLayout({
   children,
@@ -56,7 +58,11 @@ export default async function MobileProjectLayout({
   // filter on the mobile home so the FAB and the tiles agree.
   const me = await prisma.user.findUnique({
     where: { id: session.user.id },
-    select: { canApproveWorkPermits: true },
+    select: {
+      canApproveWorkPermits: true,
+      contractorId: true,
+      contractor: { select: { name: true } },
+    },
   });
   const canApprovePermits = me?.canApproveWorkPermits ?? false;
   const isReviewer =
@@ -73,6 +79,28 @@ export default async function MobileProjectLayout({
   // it drops off the bottom nav for them. Internal / full-access
   // users still see it via canAccessModule's null-mods pass.
   const showDocuments = canAccessModule(session.user.modules, MODULES.SAFETY);
+
+  // Coverage calendar — the self-service "which days did I log?" tool. Scope is
+  // per-contractor for the caretaker planners, all-contractors for overseers,
+  // and hidden for non-progress users. Computed here so it's fresh on every
+  // mobile page load (the FAB badge + first open are instant); month-nav and
+  // the overseer contractor switch refetch via /api/.../coverage. Defensive:
+  // any failure yields null and the FAB simply doesn't render — never blocks
+  // the shell (same stance as the nav-badge counts above).
+  const coverageScope = resolveCoverageScope({
+    username: session.user.username,
+    modules: session.user.modules,
+    contractorId: me?.contractorId ?? null,
+    contractorName: me?.contractor?.name ?? null,
+  });
+  const coverageInitial =
+    coverageScope.mode === "none"
+      ? null
+      : await computeMonthCoverage({
+          projectId: project.id,
+          contractorName:
+            coverageScope.mode === "contractor" ? coverageScope.contractorName : null,
+        }).catch(() => null);
 
   return (
     <div className="flex-1 flex flex-col bg-ivory">
@@ -137,6 +165,17 @@ export default async function MobileProjectLayout({
           at least one accessible action (scoped users with none see no
           FAB, which keeps the chrome honest). */}
       <QuickAddFab projectId={project.id} actions={quickActions} />
+      {/* Self-service coverage calendar — navy round button, bottom-right, on
+          every browse page (hidden on the create/edit forms, like QuickAddFab).
+          Rendered only for users whose scope resolves (progress caretakers +
+          overseers); non-progress contractors never see it. */}
+      {coverageInitial && (
+        <CoverageFab
+          projectId={project.id}
+          initial={coverageInitial}
+          canSwitch={coverageScope.mode === "all"}
+        />
+      )}
       {/* First-run 3-slide tour. Renders nothing after the engineer has
           dismissed it once (localStorage-gated on the device). */}
       <MobileOnboarding />

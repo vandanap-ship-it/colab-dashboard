@@ -19,6 +19,9 @@ export interface ManpowerEntryFormProps {
   projectName: string;
   contractors: ContractorOption[];
   trades: string[];
+  /** Pre-seed the entry date (YYYY-MM-DD) — used by the coverage-calendar
+   *  deep link to open on a specific missed day. Validated upstream (page). */
+  initialDate?: string;
 }
 
 /**
@@ -43,6 +46,7 @@ export default function ManpowerEntryForm({
   projectName: _projectName,
   contractors,
   trades,
+  initialDate,
 }: ManpowerEntryFormProps) {
   const router = useRouter();
   const toast = useToast();
@@ -52,7 +56,7 @@ export default function ManpowerEntryForm({
   type Row = { trade: string; count: string };
   const initialRows = (): Row[] => [{ trade: trades[0] ?? "", count: "" }];
 
-  const [entryDate, setEntryDate] = useState<string>(today);
+  const [entryDate, setEntryDate] = useState<string>(initialDate ?? today);
   const [contractorId, setContractorId] = useState<string>(contractors[0]?.id ?? "");
   const [rows, setRows] = useState<Row[]>(initialRows());
   const [notes, setNotes] = useState<string>("");

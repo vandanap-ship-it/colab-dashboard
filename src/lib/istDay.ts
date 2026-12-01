@@ -26,3 +26,21 @@ export function istDayStart(d: Date = new Date()): Date {
 export function istDayString(d: Date = new Date()): string {
   return istDayStart(d).toISOString().slice(0, 10);
 }
+
+/**
+ * Validate a `YYYY-MM-DD` work-date coming from an untrusted query param
+ * (e.g. the coverage-calendar deep link that pre-fills a missed day). Returns
+ * the string only when it is a real date and not in the future (IST); returns
+ * undefined otherwise, so a caller can fall back to "today". The entry forms
+ * already allow any past date and the server rejects future dates — this just
+ * keeps a bad param from seeding the form with garbage.
+ */
+export function normalizeWorkDate(s: string | undefined | null): string | undefined {
+  if (!s || !/^\d{4}-\d{2}-\d{2}$/.test(s)) return undefined;
+  const t = new Date(`${s}T00:00:00.000Z`);
+  if (Number.isNaN(t.getTime())) return undefined;
+  // Reject a malformed-but-matching value like 2026-02-31 (JS rolls it over).
+  if (t.toISOString().slice(0, 10) !== s) return undefined;
+  if (s > istDayString()) return undefined; // no future work dates
+  return s;
+}

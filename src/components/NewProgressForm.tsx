@@ -45,6 +45,7 @@ export default function NewProgressForm({
   projectId,
   initialActivityId,
   resumeDraftId,
+  initialDate,
 }: {
   projectId: string;
   initialActivityId?: string;
@@ -53,6 +54,11 @@ export default function NewProgressForm({
    *  becomes "Update draft" (still writes DRAFT status), and a
    *  Discard action lets the engineer delete without publishing. */
   resumeDraftId?: string;
+  /** Pre-seed the work date (YYYY-MM-DD) — used by the coverage-calendar
+   *  deep link so "log progress for the day you missed" opens on that date.
+   *  Validated upstream (page), ignored when resuming a draft (the draft's
+   *  own date wins via the loader effect). */
+  initialDate?: string;
 }) {
   const router = useRouter();
   const toast = useToast();
@@ -70,7 +76,7 @@ export default function NewProgressForm({
   // knows which contractor owns which block/villa via WBS.contractorId, so
   // asking the engineer to re-pick it was redundant.
   const contractorId = selected?.contractor?.id ?? "";
-  const [date, setDate] = useState(today);
+  const [date, setDate] = useState(initialDate ?? today);
   const [achieved, setAchieved] = useState(0);
   // Progress is a single 0-100 value regardless of whether the activity
   // has a scheduled totalQuantity — every activity gets the same slider,
