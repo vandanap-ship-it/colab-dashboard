@@ -63,6 +63,28 @@ export const AMANVANA_CONTRACTORS = {
   elegant: "Elegant Constructions",
 } as const;
 
+/**
+ * Coverage-calendar caretaker -> contractor map (the self-service adoption
+ * tool on mobile). Keyed by User.username (lowercased). Each of these internal
+ * PLANNERs owns one contractor's daily data entry, so their coverage calendar
+ * is scoped to that contractor's progress / manpower / photos (matched on the
+ * entry's contractorId) no matter who actually logged them. Unmapped
+ * full-access staff (admin / overseer planners) see all contractors.
+ *
+ * Keyed by username, NOT User.contractorId: these planners must keep the full
+ * activity picker (both contractors) when they log progress, and tying them via
+ * contractorId would filter their pickers to one contractor (see authToken.ts).
+ *
+ * Confirmed from live data 2026-11-30 (Vandana's call): Abraham's progress is
+ * mostly entered by Madhavarajan; Harish logs for both contractors but is
+ * assigned Elegant here.
+ */
+export const AMANVANA_COVERAGE_CARETAKERS: Record<string, string> = {
+  "samarth.p": AMANVANA_CONTRACTORS.abraham,
+  "madhavarajan.s": AMANVANA_CONTRACTORS.abraham,
+  "harish.bs": AMANVANA_CONTRACTORS.elegant,
+};
+
 // ---------------------------------------------------------------------------
 // Project-override implementation. Consumed via src/lib/projects/index.ts
 // so downstream code doesn't `if (isAmanvana)` inline anymore.
