@@ -1,16 +1,32 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
-import { ChevronDown, Calendar, Camera, X } from "lucide-react";
+import { ChevronDown, Calendar, Camera, X, MapPin } from "lucide-react";
 import { useToast } from "@/components/Toast";
 import HowThisWorks from "@/components/HowThisWorks";
 import SaveSuccessCard from "@/components/SaveSuccessCard";
+import ActivityPicker from "@/components/ActivityPicker";
 import { HINDRANCE_REASONS } from "@/lib/hindranceReasons";
 
-// Types for the data we load on mount.
-type Activity = { id: string; name: string; taskCode: string; path: string[]; isLeaf: boolean };
+// Contractor options for the "Responsible Contractor" dropdown.
 type Contractor = { id: string; name: string; category: string };
+
+// The activity the user drilled to in the ActivityPicker. Mirrors the shape
+// ActivityPicker hands back via onPick — we keep the whole thing so the form
+// can read back villa / block / section, not just the raw wbsNode id.
+type PickedActivity = {
+  id: string;
+  name: string;
+  taskCode: string;
+  totalQuantity: number | null;
+  unit: string | null;
+  contractor: { id: string; name: string } | null;
+  path: { blockCode: string; villaLabel: string; sectionName: string };
+};
+
+// Which required field is currently flagged after a failed Save.
+type FieldKey = "reason" | "location" | "description";
 
 /**
  * Mobile-native hindrance form. Card-per-field layout mirrors the reference
@@ -21,18 +37,22 @@ type Contractor = { id: string; name: string; category: string };
  *   1. Hindrance         — reason code (Materials, Labour, RMC, …)
  *   2. Responsible Contractor
  *   3. Responsible Team  (free text; no Team model yet)
- *   4. Location          — WBS node (block or villa)
+ *   4. Location          — a specific activity, picked via the shared
+ *                          ActivityPicker (block → villa → milestone →
+ *                          activity). Stored as the leaf wbsNodeId.
  *   5. Description       — what happened
- *   6. Reason For Hindrance — free-text root cause detail
+ *   6. Reason For Hindrance — optional free-text root cause detail
  *   7. From Date & Time  — start of the blocker window
  *   8. To Date & Time    — end (expected or actual)
  *   9. Calculated Duration (derived; not sent)
  *  10. Upload File/Photo — up to 4 photos
  *
- * We deliberately keep this as a single component rather than plugging into
- * the generic ReportForm — the reference layout is opinionated (card grid,
- * dashed textareas, computed duration) and fighting the generic component
- * cost more code than owning it here.
+ * Location used to be a bespoke WBS-name filter that assumed villa nodes are
+ * named "Villa NN" and that the tree has block/villa levels. Amanvana's import
+ * is flat (every node a leaf activity, villa carried in villaId), so that
+ * filter surfaced only the 90 "VILLA HANDOVER ★" milestone nodes and no villa
+ * numbers. We now reuse ActivityPicker — the same picker Progress / Observations
+ * use — which drills via the real villa/section index.
  */
 export default function MobileHindranceForm({
   projectId,
@@ -42,8 +62,8 @@ export default function MobileHindranceForm({
   const router = useRouter();
   const toast = useToast();
 
-  // Data loaded async.
-  const [activities, setActivities] = useState<Activity[] | null>(null);
+  // Data loaded async. ActivityPicker loads its own index, so we only fetch
+  // the contractor list here.
   const [contractors, setContractors] = useState<Contractor[] | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
 
@@ -51,7 +71,9 @@ export default function MobileHindranceForm({
   const [reasonCode, setReasonCode] = useState("");
   const [responsibleContractorId, setResponsibleContractorId] = useState("");
   const [responsibleTeam, setResponsibleTeam] = useState("");
-  const [wbsNodeId, setWbsNodeId] = useState("");
+  // The picked activity (location). wbsNodeId is derived from it.
+  const [selected, setSelected] = useState<PickedActivity | null>(null);
+  const wbsNodeId = selected?.id ?? "";
   const [description, setDescription] = useState("");
   const [reasonNote, setReasonNote] = useState("");
   // Store as datetime-local values (YYYY-MM-DDTHH:mm). Default From = now,
@@ -64,30 +86,31 @@ export default function MobileHindranceForm({
 
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [locationOpen, setLocationOpen] = useState(false);
-  const [locationSearch, setLocationSearch] = useState("");
+  // Which required field to highlight + the message to show after a blocked
+  // Save. Cleared the moment the offending field is filled.
+  const [errorField, setErrorField] = useState<FieldKey | null>(null);
   const [saved, setSaved] = useState<null | { queued: boolean }>(null);
+
+  // Refs so a blocked Save can scroll the first missing field into view —
+  // the old single red line lived at the bottom of a long form and was easy
+  // to miss on a phone.
+  const reasonRef = useRef<HTMLElement>(null);
+  const locationRef = useRef<HTMLElement>(null);
+  const descriptionRef = useRef<HTMLElement>(null);
 
   useEffect(() => {
     let cancelled = false;
     (async () => {
       try {
-        const [wbsRes, contractorsRes] = await Promise.all([
-          fetch(`/api/projects/${projectId}/wbs`, { cache: "no-store" }),
-          fetch(`/api/admin/contractors?projectId=${projectId}`, { cache: "no-store" }),
-        ]);
-        if (!wbsRes.ok) throw new Error(`WBS ${wbsRes.status}`);
-        if (!contractorsRes.ok) throw new Error(`Contractors ${contractorsRes.status}`);
-        const wbsData = (await wbsRes.json()) as { nodes?: Activity[] };
-        const cData = (await contractorsRes.json()) as { contractors?: Contractor[] };
+        const res = await fetch(`/api/admin/contractors?projectId=${projectId}`, { cache: "no-store" });
+        if (!res.ok) throw new Error(`Contractors ${res.status}`);
+        const cData = (await res.json()) as { contractors?: Contractor[] };
         if (cancelled) return;
-        setActivities(Array.isArray(wbsData.nodes) ? wbsData.nodes : []);
         setContractors(Array.isArray(cData.contractors) ? cData.contractors : []);
       } catch (e) {
         if (!cancelled) {
-          setActivities([]);
           setContractors([]);
-          setLoadError(e instanceof Error ? e.message : "Couldn't load form data");
+          setLoadError(e instanceof Error ? e.message : "Couldn't load contractors");
         }
       }
     })();
@@ -95,35 +118,6 @@ export default function MobileHindranceForm({
       cancelled = true;
     };
   }, [projectId]);
-
-  // Locations = WBS nodes above the deep leaf (blocks + villas). Anything
-  // named "Amanvana Phase 1" (the project root) is stripped from the path so
-  // the picker reads "BLOCK A / Villa 12" not "Amanvana Phase 1 / BLOCK A /
-  // Villa 12". Search matches both the leaf name and the crumb trail.
-  const filteredLocations = useMemo(() => {
-    if (!activities) return [];
-    const q = locationSearch.trim().toLowerCase();
-    // Keep every non-leaf level plus villa-level leaves — hides the flood of
-    // activity-level leaves that come out of the Colab CSV. If a project has
-    // no explicit villa layer this falls back to the full list.
-    const asLocations = activities.filter(
-      (a) => !a.isLeaf || a.name.toLowerCase().startsWith("villa"),
-    );
-    const effective = asLocations.length > 0 ? asLocations : activities;
-    if (!q) return effective.slice(0, 60);
-    return effective
-      .filter(
-        (a) =>
-          a.name.toLowerCase().includes(q) ||
-          a.path.join(" / ").toLowerCase().includes(q),
-      )
-      .slice(0, 60);
-  }, [activities, locationSearch]);
-
-  const selectedLocation = useMemo(
-    () => activities?.find((a) => a.id === wbsNodeId) ?? null,
-    [activities, wbsNodeId],
-  );
 
   // Duration between From/To in whole minutes → surfaced as "Xd Yh Zmin"
   // depending on scale, matching the reference's "0min" default.
@@ -144,18 +138,42 @@ export default function MobileHindranceForm({
     return parts.join(" ");
   }, [startAt, endAt]);
 
-  const requiredMissing =
-    !reasonCode || !wbsNodeId || description.trim().length < 3 || reasonNote.trim().length < 3;
+  /** Clear the field-level error once the offending field is corrected. */
+  function clearFieldError(key: FieldKey) {
+    setError(null);
+    setErrorField((f) => (f === key ? null : f));
+  }
+
+  /** First required field left blank, in display order, with where to scroll
+   *  and what to say. Reason For Hindrance is NOT required. */
+  function firstMissingField():
+    | { key: FieldKey; ref: React.RefObject<HTMLElement | null>; msg: string }
+    | null {
+    if (!reasonCode) {
+      return { key: "reason", ref: reasonRef, msg: "Pick the hindrance reason." };
+    }
+    if (!wbsNodeId) {
+      return { key: "location", ref: locationRef, msg: "Pick the location — search a block or villa, then the activity." };
+    }
+    if (description.trim().length < 3) {
+      return { key: "description", ref: descriptionRef, msg: "Add a short description of what's blocked." };
+    }
+    return null;
+  }
 
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
     if (pending) return;
-    if (requiredMissing) {
-      setError("Fill in the required fields (marked *)");
+    const missing = firstMissingField();
+    if (missing) {
+      setErrorField(missing.key);
+      setError(missing.msg);
+      missing.ref.current?.scrollIntoView({ behavior: "smooth", block: "center" });
       return;
     }
     setPending(true);
     setError(null);
+    setErrorField(null);
 
     // Upload photos first (same pattern as the generic ReportForm). If upload
     // fails we still save the record — a hindrance without a photo is fine.
@@ -248,13 +266,14 @@ export default function MobileHindranceForm({
     setReasonCode("");
     setResponsibleContractorId("");
     setResponsibleTeam("");
-    setWbsNodeId("");
+    setSelected(null);
     setDescription("");
     setReasonNote("");
     setStartAt(now);
     setEndAt(now);
     setPhotos([]);
     setError(null);
+    setErrorField(null);
     setSaved(null);
   }
 
@@ -272,18 +291,15 @@ export default function MobileHindranceForm({
     setEndAt(now);
     setPhotos([]);
     setError(null);
+    setErrorField(null);
     setSaved(null);
-    // wbsNodeId, responsibleContractorId, responsibleTeam stay set
+    // selected, responsibleContractorId, responsibleTeam stay set
   }
 
   if (saved) {
-    // Villa/location crumb for the "Log another on X" shortcut. Falls
-    // back to a plain "Add another" when the picked WBS node isn't a
-    // recognisable location (some Colab imports land as leaf activity
-    // nodes with no villa prefix).
-    const locLabel = selectedLocation
-      ? selectedLocation.path.filter((p) => !/amanvana/i.test(p)).slice(-1)[0] ?? selectedLocation.name
-      : null;
+    // Villa crumb for the "Log another on X" shortcut. Falls back to the
+    // activity name when the pick carried no villa label.
+    const locLabel = selected?.path.villaLabel || selected?.name || null;
     return (
       <SaveSuccessCard
         title="Hindrance logged"
@@ -333,7 +349,7 @@ export default function MobileHindranceForm({
           steps={[
             "Pick the reason that best matches why work stopped — Material shortage, Weather, Design query, Manpower shortage, and so on.",
             "In the description, say what got stopped, since when, and what's needed to unblock it.",
-            "Pick where on site it is — the block or the villa.",
+            "Pick where on site it is — search the block or villa, then tap the activity.",
             "If you know which contractor or team is responsible, tag them so the right person sees the hindrance.",
             "Add photos if they help show the condition.",
             "Fill in the estimated end date if you have one — leave blank if not.",
@@ -342,11 +358,14 @@ export default function MobileHindranceForm({
         />
 
         {/* 1. Hindrance (reasonCode) — required */}
-        <FieldCard label="Hindrance" required>
+        <FieldCard label="Hindrance" required invalid={errorField === "reason"} innerRef={reasonRef}>
           <SelectShell placeholder="Please select Hindrance">
             <select
               value={reasonCode}
-              onChange={(e) => setReasonCode(e.target.value)}
+              onChange={(e) => {
+                setReasonCode(e.target.value);
+                clearFieldError("reason");
+              }}
               className="absolute inset-0 opacity-0 w-full h-full"
               aria-label="Hindrance"
             >
@@ -403,75 +422,56 @@ export default function MobileHindranceForm({
           </div>
         </FieldCard>
 
-        {/* 4. Location Selection — required. Custom picker rather than a
-              native select because the WBS list has 3-4 crumb levels the
-              reference-style single line doesn't render well. */}
-        <FieldCard label="Location Selection" required>
-          <button
-            type="button"
-            onClick={() => setLocationOpen((v) => !v)}
-            className="relative flex items-center rounded-lg bg-stone-100 px-4 h-12 w-full text-left"
-          >
-            <span className={selectedLocation ? "text-stone-900" : "text-stone-400"}>
-              {selectedLocation ? selectedLocation.name : "Select locations..."}
-            </span>
-            <ChevronDown className="ml-auto w-4 h-4 text-stone-500" />
-          </button>
-          {locationOpen && (
-            <div className="mt-2 rounded-lg border border-stone-200 bg-white overflow-hidden">
-              <input
-                type="text"
-                value={locationSearch}
-                onChange={(e) => setLocationSearch(e.target.value)}
-                placeholder="Search block or villa…"
-                className="w-full px-3 py-2 text-sm border-b border-stone-100 outline-none"
-                autoFocus
-              />
-              <div className="max-h-64 overflow-y-auto divide-y divide-stone-100">
-                {activities === null ? (
-                  <div className="px-3 py-4 text-xs text-stone-500">Loading…</div>
-                ) : filteredLocations.length === 0 ? (
-                  <div className="px-3 py-4 text-xs text-stone-500">No matches.</div>
-                ) : (
-                  filteredLocations.map((a) => (
-                    <button
-                      type="button"
-                      key={a.id}
-                      onClick={() => {
-                        setWbsNodeId(a.id);
-                        setLocationOpen(false);
-                        setLocationSearch("");
-                      }}
-                      className={`w-full text-left px-3 py-2 active:bg-stone-50 ${
-                        wbsNodeId === a.id ? "bg-amber-50" : ""
-                      }`}
-                    >
-                      <div className="text-sm font-medium text-stone-900">{a.name}</div>
-                      {a.path.length > 1 && (
-                        <div className="text-[10px] text-stone-500 mt-0.5">
-                          {a.path.slice(0, -1).join(" / ")}
-                        </div>
-                      )}
-                    </button>
-                  ))
-                )}
+        {/* 4. Location Selection — required. Shared ActivityPicker (block →
+              villa → milestone → activity) so the picker reads the real
+              villa/section index instead of WBS node names. Once an activity
+              is picked the card reads it back with a Change affordance. */}
+        <FieldCard label="Location Selection" required invalid={errorField === "location"} innerRef={locationRef}>
+          {selected ? (
+            <div className="rounded-lg bg-stone-100 px-4 py-3 flex items-start gap-2">
+              <MapPin className="w-4 h-4 text-ferrous-600 mt-0.5 shrink-0" />
+              <div className="min-w-0 flex-1">
+                <div className="text-[14px] font-semibold text-stone-900 leading-tight">
+                  {selected.path.villaLabel || `Block ${selected.path.blockCode}`}
+                </div>
+                <div className="text-[12px] text-stone-500 mt-0.5">
+                  {`Block ${selected.path.blockCode} · ${selected.path.sectionName} · ${selected.name}`}
+                </div>
               </div>
+              <button
+                type="button"
+                onClick={() => setSelected(null)}
+                className="shrink-0 text-[12px] font-semibold text-ferrous-600 px-1 py-0.5"
+              >
+                Change
+              </button>
             </div>
+          ) : (
+            <ActivityPicker
+              projectId={projectId}
+              onPick={(a) => {
+                setSelected(a);
+                clearFieldError("location");
+              }}
+            />
           )}
         </FieldCard>
 
         {/* 5. Description — required, dashed-amber textarea */}
-        <FieldCard label="Description" required>
+        <FieldCard label="Description" required invalid={errorField === "description"} innerRef={descriptionRef}>
           <DashedTextarea
             value={description}
-            onChange={setDescription}
+            onChange={(v) => {
+              setDescription(v);
+              clearFieldError("description");
+            }}
             placeholder="Enter Your Remark"
             rows={3}
           />
         </FieldCard>
 
-        {/* 6. Reason For Hindrance — required, dashed-amber textarea */}
-        <FieldCard label="Reason For Hindrance" required>
+        {/* 6. Reason For Hindrance — optional, dashed-amber textarea */}
+        <FieldCard label="Reason For Hindrance">
           <DashedTextarea
             value={reasonNote}
             onChange={setReasonNote}
@@ -551,7 +551,7 @@ export default function MobileHindranceForm({
 
         {loadError && (
           <p className="text-xs text-red-600">
-            {loadError}. Some pickers may be empty — check your connection and retry.
+            {loadError}. The contractor list may be empty — check your connection and retry.
           </p>
         )}
         {error && <p className="text-sm text-red-600">{error}</p>}
@@ -577,6 +577,8 @@ function FieldCard({
   label,
   required,
   inline,
+  invalid,
+  innerRef,
   rightAdornment,
   children,
 }: {
@@ -584,11 +586,19 @@ function FieldCard({
   required?: boolean;
   /** true = label only, no control below (used for the derived duration row). */
   inline?: boolean;
+  /** true = outline the card in red (a blocked Save flagged this field). */
+  invalid?: boolean;
+  innerRef?: React.Ref<HTMLElement>;
   rightAdornment?: React.ReactNode;
   children?: React.ReactNode;
 }) {
   return (
-    <section className="rounded-2xl bg-white p-4 shadow-sm border border-stone-100">
+    <section
+      ref={innerRef}
+      className={`rounded-2xl bg-white p-4 shadow-sm border ${
+        invalid ? "border-red-300 ring-2 ring-red-200" : "border-stone-100"
+      }`}
+    >
       <div className="flex items-center justify-between mb-3">
         <div className="text-[15px] font-bold text-stone-900">
           {label}
